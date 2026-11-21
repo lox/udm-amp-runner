@@ -1,0 +1,42 @@
+[Unit]
+Description=Amp runner for UniFi OS
+Documentation=https://github.com/lox/udm-amp-runner
+Wants=network-online.target
+After=network-online.target unifi-core.service
+# After a firmware update, UniFi's application restore reinstalls Protect and
+# friends. Start after it so the runner does not compete with it.
+After=ubnt-dpkg-restore.service
+# /data is /ssd1/.data, mounted late in boot. systemd can only honour this
+# because manage.sh copies this unit into /etc as a regular file.
+RequiresMountsFor=/data/amp-runner
+# Keep retrying instead of giving up after five quick failures.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=AMP_RUNNER_ROOT=/data/amp-runner
+Environment=PATH=/data/amp-runner/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/data/amp-runner/run.sh
+Restart=always
+RestartSec=30
+
+# Protect recording, routing, and the UniFi apps win every contest for
+# resources. The limits cover the runner and every command its agents start.
+# There is no CPUQuota: the UDM kernel lacks CONFIG_CFS_BANDWIDTH, so CPU is
+# shared by weight and niceness instead.
+MemoryHigh=1G
+MemoryMax=1536M
+MemorySwapMax=512M
+CPUWeight=20
+IOWeight=20
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TasksMax=512
+# Make the runner the kernel's and earlyoom's first choice under memory
+# pressure, and let an agent command die without stopping the runner.
+OOMScoreAdjust=800
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

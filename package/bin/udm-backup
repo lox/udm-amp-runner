@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Saves and lists UniFi Network backups.
+set -euo pipefail
+
+readonly root="${AMP_RUNNER_ROOT:-/data/amp-runner}"
+readonly backups_dir="${root}/backups"
+readonly autobackup_dir="${UDM_AUTOBACKUP_DIR:-/data/unifi/data/backup/autobackup}"
+# shellcheck source=package/amp-runner-env
+. "${root}/amp-runner-env"
+readonly site="${UNIFI_SITE:-default}"
+readonly keep="${BACKUP_KEEP:-10}"
+
+case "${1:-create}" in
+	create)
+		install -d -m 0700 "${backups_dir}"
+		# cmd/backup only writes a backup file on the controller and returns
+		# its download path; it changes no configuration.
+		url="$(udm-api --legacy -X POST --confirm "/proxy/network/api/s/${site}/cmd/backup" '{"cmd":"backup","days":0}' \
+			| jq -er '.data[0].url')"
+		file="${backups_dir}/network-$(date +%Y%m%d-%H%M%S).unf"
+		udm-api --legacy --output "${file}.tmp" "/proxy/network${url}" >/dev/null
+		chmod 0600 "${file}.tmp"
+		mv "${file}.tmp" "${file}"
+		echo "${file}"
+		# Keep the newest ${keep} backups.
+		find "${backups_dir}" -maxdepth 1 -name 'network-*.unf' -printf '%f\n' | sort -r \
+			| tail -n "+$((keep + 1))" | while read -r old; do rm -f "${backups_dir}/${old}"; done
+		;;
+	list)
+		echo "Saved by udm-backup (${backups_dir}):"
+		ls -lh "${backups_dir}"/network-*.unf 2>/dev/null || echo "  none"
+		echo "UniFi Network autobackups (${autobackup_dir}):"
+		ls -lh "${autobackup_dir}"/*.unf 2>/dev/null || echo "  none"
+		;;
+	*)
+		echo "usage: udm-backup [create|list]" >&2
+		exit 2
+		;;
+esac

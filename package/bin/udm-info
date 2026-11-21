@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Reports the gateway's firmware, load, memory, disk, and UniFi service states.
+set -euo pipefail
+
+readonly root="${AMP_RUNNER_ROOT:-/data/amp-runner}"
+readonly services="unifi-core unifi unifi-protect udapi-server ulp-go tailscaled amp-runner"
+
+meminfo_kb() { awk -v k="$1:" '$1 == k { print $2 }' /proc/meminfo; }
+
+service_states="$(for s in ${services}; do
+	printf '%s\t%s\n' "${s}" "$(systemctl is-active "${s}.service" 2>/dev/null || true)"
+done | jq -Rn '[inputs | split("\t") | {(.[0]): .[1]}] | add')"
+
+top_memory="$(ps -eo rss=,comm= --sort=-rss | head -n 8 \
+	| jq -Rn '[inputs | capture("^ *(?<kb>[0-9]+) +(?<command>.+)$") | {command, rss_mb: ((.kb | tonumber) / 1024 | floor)}]')"
+
+network_info=null
+if [[ -s "${root}/credentials/unifi-api-key" ]]; then
+	network_info="$(udm-api /v1/info 2>/dev/null)" || network_info=null
+fi
+
+read -r load1 load5 load15 _ < /proc/loadavg
+read -r data_size data_avail data_use < <(df -BM --output=size,avail,pcent /data/ | tail -n 1)
+
+jq -n \
+	--arg model "$(ubnt-device-info model 2>/dev/null || true)" \
+	--arg firmware "$(ubnt-device-info firmware_detail 2>/dev/null || cat /usr/lib/version)" \
+	--arg kernel "$(uname -r)" \
+	--argjson uptime_seconds "$(cut -d. -f1 /proc/uptime)" \
+	--argjson load "[${load1}, ${load5}, ${load15}]" \
+	--argjson cpus "$(nproc)" \
+	--argjson mem_total_kb "$(meminfo_kb MemTotal)" \
+	--argjson mem_available_kb "$(meminfo_kb MemAvailable)" \
+	--argjson swap_total_kb "$(meminfo_kb SwapTotal)" \
+	--argjson swap_free_kb "$(meminfo_kb SwapFree)" \
+	--arg data_size "${data_size}" --arg data_avail "${data_avail}" --arg data_use "${data_use}" \
+	--argjson services "${service_states}" \
+	--argjson top_memory "${top_memory}" \
+	--arg runner_memory "$(systemctl show amp-runner.service -p MemoryCurrent --value 2>/dev/null || true)" \
+	--argjson network "${network_info}" \
+	'{
+		model: $model,
+		firmware: $firmware,
+		kernel: $kernel,
+		uptime_hours: ($uptime_seconds / 3600 | floor),
+		cpus: $cpus,
+		load: $load,
+		memory_mb: {
+			total: ($mem_total_kb / 1024 | floor),
+			available: ($mem_available_kb / 1024 | floor),
+			swap_used: (($swap_total_kb - $swap_free_kb) / 1024 | floor)
+		},
+		data_disk: {size: $data_size, available: $data_avail, used: $data_use},
+		services: $services,
+		amp_runner_memory_mb: (($runner_memory | tonumber? // null) | if . then (. / 1048576 | floor) else null end),
+		top_memory: $top_memory,
+		network_application: $network
+	}'

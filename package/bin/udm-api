@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Calls the local UniFi Network API with credentials agents never see.
+set -euo pipefail
+
+readonly root="${AMP_RUNNER_ROOT:-/data/amp-runner}"
+readonly credentials_dir="${root}/credentials"
+readonly session_dir="${UDM_SESSION_DIR:-/run/amp-runner/legacy-session}"
+# shellcheck source=package/amp-runner-env
+. "${root}/amp-runner-env"
+readonly base="https://${UNIFI_HOST:-127.0.0.1}"
+
+usage() {
+	cat >&2 <<'EOF'
+usage: udm-api [--legacy] [-X METHOD] [--confirm] [--output FILE] PATH [JSON]
+
+Default: the official Network API with the UniFi API key. PATH is relative to
+/proxy/network/integration, for example /v1/info or /v1/sites.
+
+--legacy: the controller's internal API, logged in as the local admin. PATH is
+relative to the console, for example /proxy/network/api/s/default/stat/health
+or /api/system.
+
+Only GET runs by default. Any other method changes the gateway and needs
+--confirm, which you pass only after the user asked for that exact change.
+EOF
+	exit 2
+}
+
+legacy=false
+method=GET
+confirm=false
+output=""
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--legacy) legacy=true ;;
+		-X | --method) method="${2:?}"; shift ;;
+		--confirm) confirm=true ;;
+		--output) output="${2:?}"; shift ;;
+		-h | --help) usage ;;
+		-*) usage ;;
+		*) break ;;
+	esac
+	shift
+done
+path="${1:-}"
+data="${2:-}"
+[[ "${path}" == /* ]] || usage
+method="${method^^}"
+if [[ "${method}" != GET && "${confirm}" != true ]]; then
+	echo "udm-api: ${method} changes the gateway; rerun with --confirm only after the user asked for this change" >&2
+	exit 2
+fi
+
+read_credential() {
+	test -s "${credentials_dir}/$1" || {
+		echo "udm-api: credential $1 is not set; ask the user to run '${root}/manage.sh credential set $1'" >&2
+		exit 1
+	}
+	cat "${credentials_dir}/$1"
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+chmod 0700 "${work}"
+
+curl_args=(--silent --show-error --insecure --max-time 120 --request "${method}"
+	--header "Accept: application/json" --dump-header "${work}/headers"
+	--output "${work}/body" --write-out '%{http_code}')
+if [[ -n "${data}" ]]; then
+	curl_args+=(--header "Content-Type: application/json" --data-binary "${data}")
+fi
+
+# legacy_login stores the session cookie and CSRF token in ${session_dir}
+# (tmpfs, root only) so repeated calls reuse one session instead of tripping
+# UniFi's login rate limit.
+legacy_login() {
+	install -d -m 0700 "${session_dir}"
+	read_credential unifi-username >/dev/null
+	read_credential unifi-password >/dev/null
+	jq -n --rawfile u "${credentials_dir}/unifi-username" --rawfile p "${credentials_dir}/unifi-password" \
+		'{username: ($u | rtrimstr("\n")), password: ($p | rtrimstr("\n")), rememberMe: false}' \
+		| curl --silent --show-error --insecure --max-time 30 --fail-with-body \
+			--cookie-jar "${session_dir}/cookies" --dump-header "${work}/login-headers" \
+			--header "Content-Type: application/json" --data-binary @- \
+			--output /dev/null "${base}/api/auth/login" || {
+		echo "udm-api: legacy login failed" >&2
+		rm -f "${session_dir}/cookies"
+		exit 1
+	}
+	tr -d '\r' < "${work}/login-headers" | sed -n 's/^x-csrf-token: *//Ip' | tail -n 1 > "${session_dir}/csrf"
+}
+
+call() {
+	if [[ "${legacy}" == true ]]; then
+		printf 'X-CSRF-Token: %s\n' "$(cat "${session_dir}/csrf" 2>/dev/null)" > "${work}/auth-header"
+		curl "${curl_args[@]}" --cookie "${session_dir}/cookies" --header "@${work}/auth-header" "${base}${path}"
+	else
+		printf 'X-API-KEY: %s\n' "$(read_credential unifi-api-key)" > "${work}/auth-header"
+		curl "${curl_args[@]}" --header "@${work}/auth-header" "${base}/proxy/network/integration${path}"
+	fi
+}
+
+if [[ "${legacy}" == true && ! -s "${session_dir}/cookies" ]]; then
+	legacy_login
+fi
+status="$(call)"
+if [[ "${legacy}" == true && "${status}" == 401 ]]; then
+	legacy_login
+	status="$(call)"
+fi
+
+if [[ -n "${output}" && "${status}" == 2* ]]; then
+	mv "${work}/body" "${output}"
+elif jq . "${work}/body" 2>/dev/null; then
+	:
+else
+	cat "${work}/body"
+fi
+
+if [[ "${status}" != 2* ]]; then
+	echo "udm-api: HTTP ${status} from ${method} ${path}" >&2
+	exit 1
+fi

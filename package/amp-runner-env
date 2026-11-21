@@ -1,0 +1,14 @@
+# Settings for the Amp runner. Edit, then run `/data/amp-runner/manage.sh restart`.
+# Package updates keep your values and append settings that new releases add.
+# Credentials do not belong here: use `/data/amp-runner/manage.sh credential set <name>`.
+
+# Runner ID shown in Amp.
+RUNNER_ID="wandi-gateway"
+# Terminal access from ampcode.com to threads on this runner.
+AMP_REMOTE_CONTROL_TERMINAL="false"
+# UniFi OS address used by udm-api and udm-backup.
+UNIFI_HOST="127.0.0.1"
+# UniFi Network site used by udm-backup.
+UNIFI_SITE="default"
+# Number of udm-backup files to keep in /data/amp-runner/backups.
+BACKUP_KEEP="10"

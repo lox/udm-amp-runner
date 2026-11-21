@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Restarts one UniFi application service, only when explicitly confirmed.
+set -euo pipefail
+
+# Routing, firewall, Tailscale, and SSH services are deliberately absent:
+# restarting them can cut off the network or this runner's own access.
+readonly allowed="unifi unifi-core unifi-protect"
+
+usage() {
+	cat >&2 <<EOF
+usage: udm-restart <service> --confirm
+
+Services: ${allowed}
+  unifi          UniFi Network application (devices keep routing and switching)
+  unifi-core     UniFi OS console, web UI, and API
+  unifi-protect  Protect: recording stops on all cameras until it is back
+
+Restarting is an explicit operation. Run it only after the user asked for it.
+EOF
+	exit 2
+}
+
+service="${1:-}"
+[[ "${service}" =~ ^[a-z-]+$ && " ${allowed} " == *" ${service} "* ]] || usage
+[[ "${2:-}" == --confirm && $# -eq 2 ]] || usage
+
+systemctl restart "${service}.service"
+systemctl is-active "${service}.service"
