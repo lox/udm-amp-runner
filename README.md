@@ -74,7 +74,7 @@ The runner appears in Amp as `wandi-gateway` (`RUNNER_ID`) and starts threads in
 
 ## Releases
 
-Push a tag such as `v0.1.0`. Buildkite runs the tests, builds `udm-amp-runner.tgz`, and publishes it with `install.sh` as a GitHub release.
+Push a tag such as `v0.1.0` (the Buildkite pipeline needs **Build tags** turned on in its GitHub settings). Buildkite runs the tests, builds `udm-amp-runner.tgz`, and publishes it with `install.sh` as a GitHub release.
 
 ## Tests
 
